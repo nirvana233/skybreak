@@ -79,6 +79,66 @@ test('snapshots copy match state and drain events once', () => {
   assert.equal(view.players[0].ai, undefined)
 })
 
+test('duels require two opponents, freeze on disconnect and never fill seats with bots', async t => {
+  const { connect } = await setup(t)
+  if (!connect) return
+  const a = await connect()
+  a.send('create', { teamSize: 1, hero: 4, map: 2, mode: 1 })
+  const { code, teamSize } = await a.take('lobby')
+  assert.equal(teamSize, 1)
+  a.send('begin')
+  assert.match((await a.take('error')).message, /等待对手/)
+  const b = await connect()
+  b.send('join', { code, hero: 5, teamSize: 3 })
+  const lobby = await b.take('lobby')
+  assert.deepEqual(
+    lobby.players.map(p => [p.id, p.team]),
+    [
+      [0, 0],
+      [1, 1]
+    ]
+  )
+  b.send('team')
+  assert.match((await b.take('error')).message, /切换队伍/)
+  const extra = await connect()
+  extra.send('join', { code })
+  assert.match((await extra.take('error')).message, /已满/)
+  a.send('begin')
+  const start = await a.take('start')
+  const peer = await b.take('start')
+  assert.equal(peer.id, 1)
+  assert.equal(start.options.teamSize, 1)
+  assert.deepEqual(
+    start.initial.players.map(p => [p.hero, p.bot, p.x, p.z]),
+    [
+      [4, false, 0, 22],
+      [5, false, 0, -22]
+    ]
+  )
+  a.send('ready')
+  assert.equal((await a.take('loading')).total, 2)
+  b.send('ready')
+  const state = await a.take('state')
+  assert.deepEqual(state, await b.take('state'))
+  b.ws.terminate()
+  await a.take('loading', m => m.waiting)
+  a.messages.length = 0
+  await new Promise(resolve => setTimeout(resolve, 160))
+  assert.equal(a.messages.length, 0)
+  extra.send('resume', { code, ticket: peer.ticket })
+  await extra.take('resumed')
+  extra.send('ready')
+  extra.send('input', { seq: 1, input: { mz: 1 } })
+  const restored = await a.take('state', m => m.ack[1] === 1)
+  assert.deepEqual(
+    restored.data.players.map(p => p.bot),
+    [false, false]
+  )
+  assert.ok(restored.data.players[1].z > -22)
+  extra.send('quit')
+  assert.match((await a.take('cancelled')).message, /退出/)
+})
+
 test('room limit, invalid room, hero changes and transfer of ownership', async t => {
   const { connect } = await setup(t)
   if (!connect) return

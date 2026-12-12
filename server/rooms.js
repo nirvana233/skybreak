@@ -88,6 +88,7 @@ export function rooms(server) {
         code: r.code,
         you: ws.user.id,
         host: players[0]?.id,
+        teamSize: r.teamSize,
         map: r.map,
         mode: r.mode,
         difficulty: r.difficulty
@@ -95,7 +96,18 @@ export function rooms(server) {
   }
   function loading(r) {
     const ready = [...r.members].filter(m => m.ready).length
-    for (const ws of r.members) send(ws, { type: 'loading', ready, total: r.members.size })
+    const waiting = r.teamSize === 1 && r.offline.size > 0
+    if (r.teamSize === 1 && ready === 2) r.loadUntil = 0
+    for (const ws of r.members)
+      send(ws, { type: 'loading', ready, total: waiting ? 2 : r.members.size, waiting })
+  }
+  function cancelDuel(r, message) {
+    active.delete(r.code)
+    for (const ws of r.members) {
+      ws.room = null
+      send(ws, { type: 'cancelled', message })
+      ws.close()
+    }
   }
   function leave(ws, grace = true) {
     const r = ws.room
@@ -114,6 +126,15 @@ export function rooms(server) {
     if (!r.members.size && !r.discardAt) r.discardAt = performance.now() + RECONNECT_MS
     if (!r.sim) lobby(r)
     else {
+      if (r.teamSize === 1) {
+        if (r.final) return
+        if (!grace) return cancelDuel(r, '对手已退出，单挑结束')
+        // Freeze the simulation and discard queued actions until both players are back.
+        r.inputs = {}
+        r.loadUntil = Math.min(...Array.from(r.offline.values(), seat => seat.expires))
+        loading(r)
+        return
+      }
       const id = ws.user.id
       r.sim.players[id].bot = true
       delete r.inputs[id]
@@ -122,6 +143,7 @@ export function rooms(server) {
   }
   function begin(r) {
     const options = {
+      teamSize: r.teamSize,
       map: r.map,
       mode: r.mode,
       difficulty: r.difficulty,
@@ -143,7 +165,10 @@ export function rooms(server) {
   }
   function available(r, team) {
     const taken = [...r.members].map(m => m.user.id)
-    return [0, 1, 2].map(id => id + team * 3).find(id => !taken.includes(id))
+    for (let slot = 0; slot < r.teamSize; slot++) {
+      const id = team * r.teamSize + slot
+      if (!taken.includes(id)) return id
+    }
   }
   function resume(ws, msg) {
     const r = active.get(msg.code)
@@ -155,7 +180,8 @@ export function rooms(server) {
       previous.terminate()
     }
     const seat = r.offline.get(msg.ticket)
-    if (!seat || seat.expires < performance.now()) return sendError(ws, '重连时间已过，队友将由 AI 接替')
+    if (!seat || seat.expires < performance.now())
+      return sendError(ws, r.teamSize === 1 ? '重连时间已过' : '重连时间已过，队友将由 AI 接替')
     r.offline.delete(msg.ticket)
     r.discardAt = 0
     ws.room = r
@@ -176,6 +202,7 @@ export function rooms(server) {
       r = {
         members: new Set(),
         code,
+        teamSize: msg.teamSize === 1 ? 1 : 3,
         map: pick(msg.map, maps),
         mode: pick(msg.mode, modes),
         difficulty: pick(msg.difficulty, levels),
@@ -186,7 +213,7 @@ export function rooms(server) {
       r = active.get(typeof msg.code === 'string' || Number.isInteger(msg.code) ? String(msg.code) : '')
       if (!r) return sendError(ws, '未找到房间，请检查房间号')
       if (r.sim) return sendError(ws, '该房间已开始对战')
-      if (r.members.size >= 6) return sendError(ws, '房间已满')
+      if (r.members.size >= r.teamSize * 2) return sendError(ws, '房间已满')
     } else return
     const blue = [...r.members].filter(m => m.user.team === 0).length
     const team = blue > r.members.size / 2 ? 1 : 0
@@ -208,14 +235,17 @@ export function rooms(server) {
     }
     if (!r.sim) {
       if (type === 'team') {
+        if (r.teamSize === 1) return sendError(ws, '1V1 不支持切换队伍')
         const next = 1 - ws.user.team,
           id = available(r, next)
         if (id == null) return sendError(ws, '对方队伍已满')
         ws.user.team = next
         ws.user.id = id
         lobby(r)
-      } else if (type === 'begin' && r.members.values().next().value === ws) begin(r)
-      else if (type === 'hero') {
+      } else if (type === 'begin' && r.members.values().next().value === ws) {
+        if (r.teamSize === 1 && r.members.size !== 2) return sendError(ws, '请等待对手加入')
+        begin(r)
+      } else if (type === 'hero') {
         ws.user.hero = pick(msg.hero, heroes)
         lobby(r)
       }
@@ -232,6 +262,7 @@ export function rooms(server) {
       if (r.loadUntil) loading(r)
     }
     if (!ws.ready || r.sim.winner !== null) return
+    if (r.teamSize === 1 && r.loadUntil) return
     if (type === 'ping') {
       // Pings are ephemeral and team-private, never part of the shared state.
       const now = performance.now()
@@ -320,6 +351,11 @@ export function rooms(server) {
     if (!r.sim || r.sim.winner !== null) return
     if (r.loadUntil) {
       if (!r.members.size) return
+      if (r.teamSize === 1) {
+        if (now >= r.loadUntil)
+          cancelDuel(r, r.offline.size ? '对手重连超时，单挑结束' : '玩家载入超时，单挑结束')
+        return
+      }
       const unready = [...r.members].filter(m => !m.ready)
       if (now < r.loadUntil && unready.length) return
       for (const m of unready) r.sim.players[m.user.id].bot = true

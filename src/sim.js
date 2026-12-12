@@ -74,7 +74,14 @@ export function cast(s, p, heal = false, assist = 0) {
   }
   return { target, crit, x: p.x + d * dx, y: y + d * dy, z: p.z + d * dz }
 }
-export function create({ map = 0, mode = 0, difficulty = 1, training = false, users = [] } = {}) {
+export function create({
+  map = 0,
+  mode = 0,
+  difficulty = 1,
+  training = false,
+  users = [],
+  teamSize = 3
+} = {}) {
   const a = arena(map, training)
   const s = {
     map,
@@ -82,6 +89,7 @@ export function create({ map = 0, mode = 0, difficulty = 1, training = false, us
     core: 0,
     areas: [],
     difficulty,
+    teamSize,
     training,
     arena: a,
     nav: flow(a),
@@ -100,8 +108,8 @@ export function create({ map = 0, mode = 0, difficulty = 1, training = false, us
   const taken = [[], []]
   const humanSides = new Set(users.map(u => u.team))
   for (const u of users) taken[u.team].push(u.hero % 3)
-  for (let id = 0; id < 6; id++) {
-    const team = id < 3 ? 0 : 1,
+  for (let id = 0; id < teamSize * 2; id++) {
+    const team = id < teamSize ? 0 : 1,
       u = users.find(u => u.id === id)
     const role = [0, 1, 2].find(h => !taken[team].includes(h)) ?? id % 3
     const hero = u?.hero ?? role + (!training && Math.random() < 0.46 ? 3 : 0)
@@ -164,7 +172,7 @@ function resetHero(s, p) {
 function spawn(s, p) {
   const sign = p.team ? -1 : 1
   Object.assign(p, {
-    x: [0, -2.8, 2.8][p.id % 3] * sign,
+    x: [0, -2.8, 2.8][p.id % s.teamSize] * sign,
     y: 0,
     z: sign * 22,
     yaw: p.team ? Math.PI : 0,
@@ -763,12 +771,14 @@ export function step(s, inputs = {}, dt = STEP) {
   s.clock += dt
   for (const k of s.arena.packs) k.timer = countDown(k.timer, dt)
   // Alternate the first team in the update order.
-  for (let n = 0; n < 6; n++) {
-    const p = s.players[(n + (Math.round(s.clock / STEP) % 2) * 3) % 6]
+  const count = s.players.length
+  const first = (Math.round(s.clock / STEP) % 2) * s.teamSize
+  for (let n = 0; n < count; n++) {
+    const p = s.players[(n + first) % count]
     update(s, p, p.bot && !p.dead ? bot(s, p, dt) : inputs[p.id] || {}, dt)
   }
   // Gentle separation prevents teammates piling on the same spot.
-  for (let i = 0; i < 6; i++)
+  for (let i = 0; i < count; i++)
     for (let j = 0; j < i; j++) {
       const p = s.players[i],
         q = s.players[j]

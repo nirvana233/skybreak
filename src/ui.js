@@ -257,7 +257,7 @@ export function play() {
   const { hero, map, difficulty } = profile
   return panel(
     '选择对战',
-    '3 V 3',
+    offline ? '3 V 3' : '3V3 / 1V1',
     `
  ${options('对战模式', 'mode', modes, profile.mode)}<p class="rules">${ruleText[profile.mode]}</p>
  ${mapList(map)}

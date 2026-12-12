@@ -110,6 +110,7 @@ async function launch(training, network = null) {
     }
     game = new Game({ training, network, pause, showSwap, done, exit: goHome })
     await game.ready()
+    if (network?.closed) return goHome()
     $('#game').hidden = false
     $('#lobby').hidden = true
     open('')
@@ -246,8 +247,16 @@ function action(a) {
       break
     case 'room':
       if (game) goHome()
+      teamSize = 3
       open('room')
       break
+    case 'format': {
+      const code = $('#code').value
+      teamSize = n === 1 ? 1 : 3
+      roomPanel()
+      $('#code').value = code
+      break
+    }
     case 'create':
     case 'join':
     case 'begin':
@@ -333,33 +342,45 @@ window.addEventListener('pointermove', e => {
 })
 
 import { Room } from './network.js'
-let room
+let room,
+  teamSize = 3
 function roomPanel() {
   const lobby = room?.lobby
+  const size = lobby?.teamSize ?? teamSize
+  const duel = size === 1
   const list = team =>
-    `<div class="room-list"><b class="${team ? 'red' : 'blue'}">${team ? '红队' : '蓝队'}</b>${[0, 1, 2]
-      .map(j => {
-        const q = lobby.players.find(m => m.id === 3 * team + j)
+    `<div class="room-list"><b class="${team ? 'red' : 'blue'}">${team ? '红队' : '蓝队'}</b>${Array.from(
+      { length: size },
+      (_, j) => {
+        const q = lobby.players.find(m => m.id === size * team + j)
         return q
           ? `<div>${ui.portrait(q.hero)}<b>${ui.escapeHTML(q.name)}</b><small>${q.id === lobby.you ? '你 ' : ''}${lobby.host === q.id ? '房主' : ''}</small></div>`
-          : '<div><em>空位 · AI 补位</em></div>'
-      })
-      .join('')}</div>`
+          : duel
+            ? '<div><em>等待对手加入</em></div>'
+            : '<div><em>空位 · AI 补位</em></div>'
+      }
+    ).join('')}</div>`
+  const start = () => {
+    if (lobby.host !== lobby.you) return '<b>等待房主开始对战</b>'
+    if (duel && lobby.players.length < 2) return '<b>1 / 2 人</b>'
+    return ui.primary('begin', '开始对战')
+  }
   modal(
     panel(
       '好友房间',
       'PRIVATE MATCH',
       lobby
-        ? `<div class="room-head"><b>${maps[lobby.map].name} · ${modes[lobby.mode]}</b>${ui.act('copy', '房间号 <strong>' + lobby.code + '</strong> 复制', 'copy')}</div>
- <p>让好友在同一服务器输入房间号。空位自动补入机器人，离开对局后由机器人接替。</p>
+        ? `<div class="room-head"><b>${size}V${size} · ${maps[lobby.map].name} · ${modes[lobby.mode]}</b>${ui.act('copy', '房间号 <strong>' + lobby.code + '</strong> 复制', 'copy')}</div>
+ <p>${duel ? '两人到齐即可单挑。断线时最多暂停 15 秒，主动退出则结束对局。' : '让好友在同一服务器输入房间号。空位自动补入机器人，离开对局后由机器人接替。'}</p>
  <div class="teams">${list(0)}${list(1)}</div>
- <div class="hero-pick">${ui.heroRow(p.hero, 'roomHero')}${ui.secondary('team', '切换队伍')}</div>
- <footer>${ui.secondary('leave', '离开房间')}${lobby.host === lobby.you ? ui.primary('begin', '开始对战') : '<b>等待房主开始对战</b>'}</footer>`
+ <div class="hero-pick">${ui.heroRow(p.hero, 'roomHero')}${duel ? '' : ui.secondary('team', '切换队伍')}</div>
+ <footer>${ui.secondary('leave', '离开房间')}${start()}</footer>`
         : room
           ? '<p>正在连接房间服务…</p>'
           : `
- <p>创建 3 对 3 对局，或输入好友提供的六位房间号。创建房间会使用当前地图和人机难度。</p>
  <div class="room-join"><input id="code" autocomplete="off" type="text" maxlength="6" inputmode="numeric" placeholder="输入六位房间号">${ui.secondary('join', '加入房间')}</div>
+ ${ui.options('创建模式', 'format', ['3V3', '1V1'], duel ? 1 : 0)}
+ <p>${duel ? '两名真人单挑，双方各一人，不补 AI。' : '每队最多三人，空位按所选难度补入 AI。'}</p>
  <footer><b>${maps[p.map].name} · ${modes[p.mode]}</b>${ui.primary('create', '创建房间')}</footer>`,
       'match room'
     )
@@ -409,7 +430,8 @@ function roomAction(cmd) {
         room = null
         launch(false, conn)
       },
-      failed
+      failed,
+      teamSize
     )
     roomPanel()
   } catch {

@@ -22,6 +22,24 @@ function mover(x, z) {
   return { x, z, y: 0, vy: 0, grounded: true }
 }
 
+test('both duel objectives can be won by either side with only two human players', () => {
+  const users = [0, 1].map(id => ({ id, team: id, hero: id }))
+  for (const mode of [0, 1]) {
+    for (const team of [0, 1]) {
+      const s = match({ users, teamSize: 1, mode })
+      assert.deepEqual(
+        s.players.map(p => p.bot),
+        [false, false]
+      )
+      for (let i = 0; i < 90 / STEP && s.winner === null; i++) {
+        at(s.players[team], 0, s.core)
+        step(s)
+      }
+      assert.equal(s.winner, team)
+    }
+  }
+})
+
 test('Solid barriers stop dashes, jump pads launch, and ramps rise gradually', () => {
   const a = arena()
   const p = mover(0, 9)

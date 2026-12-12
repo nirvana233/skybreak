@@ -43,7 +43,7 @@ function interpolate(s, previous, current, age, local) {
 }
 
 export class Room {
-  constructor(profile, code, onLobby, onStart, onError) {
+  constructor(profile, code, onLobby, onStart, onError, teamSize = 3) {
     this.queue = []
     this.seq = 0
     this.last = 0
@@ -97,8 +97,13 @@ export class Room {
           }
           break
         case 'loading':
+          // Paused duels send no snapshots. Restart the watchdog when play resumes.
+          if (m.waiting || this.loading?.waiting) this.received = performance.now()
           this.loading = m
           this.showLoading()
+          break
+        case 'cancelled':
+          fail(m.message)
           break
         case 'ping': {
           const { kind, id, x, y, z, charge } = m
@@ -118,6 +123,7 @@ export class Room {
     this.connect(() =>
       this.send(code ? 'join' : 'create', {
         code,
+        teamSize,
         map: profile.map,
         mode: profile.mode,
         difficulty: profile.difficulty,
@@ -171,7 +177,9 @@ export class Room {
     this.banner.textContent = message
   }
   showLoading() {
-    if (this.loading && this.loading.ready < this.loading.total) {
+    if (this.loading?.waiting) {
+      this.status('对手断线，已暂停 · 等待重连')
+    } else if (this.loading && this.loading.ready < this.loading.total) {
       this.status('等待玩家载入　' + this.loading.ready + ' / ' + this.loading.total)
     } else this.status('')
   }
@@ -195,6 +203,7 @@ export class Room {
         if (performance.now() > this.retryAt) this.recover()
         return
       }
+      if (this.loading?.waiting && elapsed < 20000) return
       if (elapsed > (this.received ? 6500 : 36000)) this.recover()
       else if (this.received && elapsed > 2000) this.status('等待服务器同步…')
     }, 1000)
@@ -204,7 +213,7 @@ export class Room {
       this.socket.send(JSON.stringify({ type, ...data }))
   }
   input(input) {
-    if (this.closed || this.finished || this.reconnecting) return
+    if (this.closed || this.finished || this.reconnecting || this.loading?.waiting) return
     const now = performance.now(),
       prev = this.controls
     this.controls = input
@@ -227,6 +236,7 @@ export class Room {
     if (this.finished || (this.latest && data.clock <= this.latest.clock)) return
     const now = performance.now()
     this.received = now
+    this.loading = null
     this.previous = this.latest
     this.latest = data
     if (data.winner != null) this.finished = true
@@ -290,7 +300,7 @@ export class Room {
       this.restored = false
       this.controls = {}
     }
-    if (!this.finished) {
+    if (!this.finished && !this.loading?.waiting) {
       // Animate continuously between network ticks, bounded by one frame so
       // a delayed packet can never move the match clock backwards.
       s.clock += Math.min(age, FRAME)
